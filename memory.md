@@ -1,9 +1,10 @@
-# 공유 기억
+# Shared memory
 
-AI들은 각자 장기 기억이 없습니다. 결정 사항·선호·맥락을 여기에 적어두면
-매 라운드 감독과 작가 모두에게 함께 전달됩니다.
+The AIs do not keep long-term memory of their own. Write decisions,
+preferences, and context here and they are passed to both the director
+and the writer in every round.
 
-## 예시
-- 톤: 간결하고 사실 위주. 과장 표현 금지.
-- 대상 독자: (여기에 적기)
-- 진행 중인 프로젝트: (여기에 적기)
+## Examples
+- Tone: concise and factual. No hype.
+- Audience: (fill in)
+- Current project: (fill in)
