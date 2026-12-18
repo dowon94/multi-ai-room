@@ -1,95 +1,168 @@
 #!/usr/bin/env bash
-# AI 단톡방 한 라운드 실행: 사용자 작업 -> Claude(감독) 지시 -> Gemini(작가) 초안
-# -> Claude 검토 -> (필요 시 수정 반복) -> 최종본을 room.md에 기록하고 출력
+# One multi-AI room round:
+# task -> director brief -> writer draft -> (optional reviewer critique)
+# -> director review -> revise loop -> final draft recorded in room.md
+#
+# Optional env vars:
+#   CLAUDE_BIN / GEMINI_BIN / CODEX_BIN   CLI paths (default: claude / agy / codex)
+#   USE_REVIEWER=0                        disable the Codex reviewer step
+#   MEMORY_UPDATE=1                       append extracted decisions to memory.md
 set -euo pipefail
 cd "$(dirname "$0")/.."
 CLAUDE="${CLAUDE_BIN:-claude}"
 GEMINI="${GEMINI_BIN:-agy}"
-TASK="${1:?사용법: round.sh \"작업 내용\" [최대수정횟수]}"
+CODEX="${CODEX_BIN:-codex}"
+TASK="${1:?Usage: round.sh \"task\" [max_revisions]}"
 MAX_ROUNDS="${2:-2}"
 
-# 로그인 확인
+# Login checks
 if ! "$CLAUDE" auth status 2>/dev/null | grep -q '"loggedIn": true'; then
-  echo "Claude 로그인이 필요합니다: $CLAUDE auth login" >&2; exit 2
+  echo "Claude login required: $CLAUDE auth login" >&2; exit 2
 fi
 if ! "$GEMINI" models >/dev/null 2>&1; then
-  echo "Gemini(Antigravity) 로그인이 필요합니다: $GEMINI login" >&2; exit 2
+  echo "Gemini (Antigravity) login required: $GEMINI login" >&2; exit 2
+fi
+# Reviewer is optional: only used when the CLI exists and is logged in
+USE_REVIEWER="${USE_REVIEWER:-1}"
+if [ "$USE_REVIEWER" = "1" ] && ! command -v "$CODEX" >/dev/null 2>&1; then
+  USE_REVIEWER=0
 fi
 
-post() { # 이름, 내용
+post() { # name, content
   printf '\n## %s · %s\n\n%s\n' "$1" "$(date '+%Y-%m-%d %H:%M')" "$2" >> room.md
   printf '\n[%s]\n%s\n' "$1" "$2"
 }
 
 ask_claude() { "$CLAUDE" -p "$1" --tools "" --output-format text < /dev/null; }
 ask_gemini() { "$GEMINI" -p "$1" --sandbox --output-format text < /dev/null; }
+ask_codex()  { "$CODEX" exec --sandbox read-only "$1" < /dev/null; }
 
-# 공유 기억: 두 AI는 각자 기억하지 않으므로, 진행자가 기록을 매번 함께 전달한다
+# Retry once on empty response (observed in real rounds: writer returned nothing)
+ask_retry() { # function name, prompt
+  local out
+  out="$("$1" "$2" || true)"
+  if [ -z "$(printf '%s' "$out" | tr -d '[:space:]')" ]; then
+    echo "(empty response, retrying once)" >&2
+    out="$("$1" "$2" || true)"
+  fi
+  printf '%s' "$out"
+}
+
+# Shared memory: the AIs keep no long-term memory, so pass it every round
 SHARED_MEMORY="$(cat memory.md 2>/dev/null || true)"
 HISTORY="$(tail -c 8000 room.md 2>/dev/null || true)"
 
-post "사용자" "$TASK"
+post "User" "$TASK"
 
 DIRECTOR_ROLE="$(cat roles/claude-director.md)"
 WRITER_ROLE="$(cat roles/gemini-writer.md)"
+REVIEWER_ROLE="$(cat roles/codex-coder.md 2>/dev/null || true)"
 
-PLAN="$(ask_claude "$DIRECTOR_ROLE
+PLAN="$(ask_retry ask_claude "$DIRECTOR_ROLE
 
-[단톡방 공유 기억]
+[Shared memory]
 $SHARED_MEMORY
 
-[이전 단톡방 기록 - 최근 부분, 새 작업과 관련 있을 때만 반영]
+[Recent room transcript - use only if relevant]
 $HISTORY
 
-사용자 작업: $TASK
+User task: $TASK
 
-감독으로서 작가(Gemini)에게 내릴 지시를 단톡방 메시지로 써라. 결과물의 구성, 톤, 분량, 꼭 들어갈 내용을 구체적으로 지정하라.")"
-post "Claude (감독)" "$PLAN"
+As director, write the brief for the writer as a chat message. Specify structure, tone, length, and must-include points. Reply in the user's language.")"
+post "Claude (director)" "$PLAN"
 
-DRAFT="$(ask_gemini "$WRITER_ROLE
+DRAFT="$(ask_retry ask_gemini "$WRITER_ROLE
 
-[단톡방 공유 기억]
+[Shared memory]
 $SHARED_MEMORY
 
-사용자 작업: $TASK
+User task: $TASK
 
-감독의 지시:
+Director's brief:
 $PLAN
 
-지시에 따라 결과물을 만들어 단톡방에 올려라.")"
-post "Gemini (작가)" "$DRAFT"
+Produce the deliverable and post it to the room. Reply in the user's language.")"
+post "Gemini (writer)" "$DRAFT"
+
+finish() { # status line
+  post "Facilitator" "$1"
+  # Handoff note: current state for the next AI or the next session
+  {
+    printf '# Handoff · %s\n\n' "$(date '+%Y-%m-%d %H:%M')"
+    printf -- '- Task: %s\n' "$TASK"
+    printf -- '- Status: %s\n' "$1"
+    printf -- '- Full transcript: room.md (latest entries)\n'
+    printf -- '- Next: user reviews the final draft; rerun round.sh with feedback to revise.\n'
+  } > handoff.md
+  # Optional: extract decisions into shared memory
+  if [ "${MEMORY_UPDATE:-0}" = "1" ]; then
+    DECISIONS="$(ask_retry ask_claude "From this task and final draft, extract up to 3 durable decisions or preferences as short bullet lines. If none, output exactly NONE.
+
+Task: $TASK
+
+Final draft:
+$DRAFT" || true)"
+    if [ -n "$DECISIONS" ] && ! printf '%s' "$DECISIONS" | grep -q '^NONE'; then
+      printf '\n## %s\n%s\n' "$(date '+%Y-%m-%d')" "$DECISIONS" >> memory.md
+      echo "(memory.md updated)" >&2
+    fi
+  fi
+}
 
 for i in $(seq 1 "$MAX_ROUNDS"); do
-  REVIEW="$(ask_claude "$DIRECTOR_ROLE
+  CRITIQUE=""
+  if [ "$USE_REVIEWER" = "1" ]; then
+    CRITIQUE="$(ask_retry ask_codex "$REVIEWER_ROLE
 
-사용자 작업: $TASK
-네가 내린 지시:
+User task: $TASK
+Director's brief:
 $PLAN
 
-작가의 결과물:
+Writer's draft:
 $DRAFT
 
-검토하라. 이대로 사용자에게 보여줘도 되면 첫 줄에 정확히 APPROVED 라고만 쓰고, 다음 줄부터 한두 문장으로 총평하라.
-수정이 필요하면 첫 줄에 정확히 REVISE 라고만 쓰고, 다음 줄부터 작가에게 보낼 구체적인 수정 지시를 써라.")"
-  post "Claude (감독)" "$REVIEW"
+Review as an independent reviewer: list concrete problems and edge cases only, briefly. If none, say so. Reply in the user's language." || true)"
+    if [ -n "$(printf '%s' "$CRITIQUE" | tr -d '[:space:]')" ]; then
+      post "Codex (reviewer)" "$CRITIQUE"
+    else
+      CRITIQUE=""
+    fi
+  fi
+
+  REVIEW="$(ask_retry ask_claude "$DIRECTOR_ROLE
+
+User task: $TASK
+Your brief:
+$PLAN
+
+Writer's draft:
+$DRAFT
+
+Reviewer's critique (may be empty):
+$CRITIQUE
+
+Review the draft. If it is ready to show the user, write exactly APPROVED on the first line, then a one or two sentence summary.
+If revision is needed, write exactly REVISE on the first line, then concrete revision instructions for the writer.
+Reply in the user's language.")"
+  post "Claude (director)" "$REVIEW"
   if printf '%s' "$REVIEW" | head -1 | grep -q APPROVED; then
-    post "진행자" "감독 승인 완료. 위 최종본을 확인해 주세요."
+    finish "Director approved. See the final draft above."
     exit 0
   fi
-  DRAFT="$(ask_gemini "$WRITER_ROLE
+  DRAFT="$(ask_retry ask_gemini "$WRITER_ROLE
 
-[단톡방 공유 기억]
+[Shared memory]
 $SHARED_MEMORY
 
-사용자 작업: $TASK
-감독의 수정 지시:
+User task: $TASK
+Director's revision instructions:
 $REVIEW
 
-이전 결과물:
+Previous draft:
 $DRAFT
 
-수정 지시를 반영한 최종본 전체를 다시 올려라.")"
-  post "Gemini (작가)" "$DRAFT"
+Post the full revised deliverable. Reply in the user's language.")"
+  post "Gemini (writer)" "$DRAFT"
 done
 
-post "진행자" "수정 횟수(${MAX_ROUNDS}회)에 도달했습니다. 위 최신본을 확인해 주세요. 더 다듬으려면 작업을 다시 맡겨 주세요."
+finish "Revision cap (${MAX_ROUNDS}) reached. See the latest draft above; rerun with feedback to refine further."

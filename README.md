@@ -31,11 +31,21 @@ CLAUDE_BIN=/path/to/claude GEMINI_BIN=/path/to/agy bin/round.sh "your task"
 ```bash
 bin/round.sh "Draft an intro post for our new product" 2
 ```
-Flow: task in → director briefs → writer drafts → director reviews → (revise loop on rejection) → done on approval.
+Flow: task in → director briefs → writer drafts → reviewer critiques (if Codex is installed) → director reviews → (revise loop on rejection) → done on approval.
 Every message is appended to `room.md`. The second argument is the max number of revisions (default 2).
+Empty responses are retried once automatically. Each round ends by writing `handoff.md` (task, status, next step) for the next AI or session.
+Set `MEMORY_UPDATE=1` to extract durable decisions into `memory.md` after each round, and `USE_REVIEWER=0` to skip the reviewer step.
+
+Check your setup first:
+```bash
+bin/status.sh
+```
+Note: Gemini app/web usage and Antigravity (`agy`) usage are separate pools. Use Antigravity for coding/file work and Gemini for text analysis to spread your limits.
 
 ## Files
 - `bin/round.sh` — round runner script
+- `bin/status.sh` — install/login check for each CLI
+- `handoff.md` — generated each round (state + next step)
 - `roles/` — director / writer / coder role files in English (edit to taste)
 - `roles/ko/` — Korean versions of the role files
 - `memory.md` — shared memory template (decisions, preferences, context passed into every round)
