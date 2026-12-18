@@ -31,11 +31,21 @@ CLAUDE_BIN=/path/to/claude GEMINI_BIN=/path/to/agy bin/round.sh "작업 내용"
 ```bash
 bin/round.sh "신제품 소개 글 초안을 써줘" 2
 ```
-흐름: 작업 입력 → 감독 지시 → 작가 초안 → 감독 검토 → (반려 시 수정 반복) → 승인 시 종료.
+흐름: 작업 입력 → 감독 지시 → 작가 초안 → 리뷰어 비평(Codex 설치 시) → 감독 검토 → (반려 시 수정 반복) → 승인 시 종료.
 모든 메시지는 `room.md`에 기록으로 쌓입니다. 두 번째 인자는 최대 수정 횟수(기본 2)입니다.
+빈 응답은 자동으로 한 번 재시도합니다. 라운드가 끝나면 `handoff.md`(작업·상태·다음 단계)가 생성됩니다.
+`MEMORY_UPDATE=1`이면 결정 사항을 `memory.md`에 자동 축적하고, `USE_REVIEWER=0`이면 리뷰어 단계를 건너뜁니다.
+
+먼저 설치·로그인 상태부터 확인하세요:
+```bash
+bin/status.sh
+```
+참고: Gemini 앱/웹 사용량과 Antigravity(`agy`) 사용량은 별도입니다. 코딩·파일 작업은 Antigravity, 텍스트 분석은 Gemini로 나눠 쓰면 한도를 아낄 수 있습니다.
 
 ## 파일 구성
 - `bin/round.sh` — 라운드 실행 스크립트
+- `bin/status.sh` — CLI 설치·로그인 확인
+- `handoff.md` — 라운드마다 생성 (상태 + 다음 단계)
 - `roles/` — 감독/작가/코더 역할 파일 (수정해서 사용)
 - `memory.md` — 공유 기억 템플릿 (결정·선호·맥락을 적어두면 매 라운드 전달됨)
 - `room.md` — 단톡방 기록 (자동으로 쌓임)
